@@ -3,8 +3,8 @@
 
 import { getCacheTtlMs, getRatings, gradeFromScore } from "./ratings.js";
 
-// v3：切换到 Steam Store Web API + 分级缓存 TTL，弃用旧缓存
-const CACHE_KEY = "fgr-cache-v3";
+// v4：精准匹配（英文优先 + 词元/2-gram + 代数校验 + 页面 AppID 直连），淘汰旧缓存
+const CACHE_KEY = "fgr-cache-v4";
 const FALLBACK_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 800;
 const MAX_CONCURRENT = 3;
@@ -53,8 +53,8 @@ async function writeCache(cache) {
   }
 }
 
-async function lookup(candidates) {
-  const payload = await withSlot(() => getRatings(candidates));
+async function lookup(candidates, steamAppid = null) {
+  const payload = await withSlot(() => getRatings(candidates, { steamAppid }));
   const steam = payload.steam
     ? {
         ...payload.steam,
@@ -77,7 +77,13 @@ async function lookup(candidates) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "FGR_LOOKUP") return;
 
-  const key = normalizeKey(message.candidates?.[0] || message.query);
+  const steamAppid =
+    Number.isSafeInteger(Number(message.steamAppid)) && Number(message.steamAppid) > 0
+      ? Number(message.steamAppid)
+      : null;
+  const key = steamAppid
+    ? `appid:${steamAppid}`
+    : normalizeKey(message.candidates?.[0] || message.query);
   const request = (async () => {
     const cache = await readCache();
     const hit = cache[key];
@@ -91,7 +97,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const pending = inflight.get(key);
     if (pending) return pending;
 
-    const promise = lookup(message.candidates || [message.query])
+    const promise = lookup(message.candidates || [message.query], steamAppid)
       .then(async (data) => {
         const ttl = getCacheTtlMs(data);
         if (ttl > 0) {

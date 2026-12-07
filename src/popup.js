@@ -1,6 +1,6 @@
 // FlySheep 评分标签：扩展弹窗交互脚本
 
-const CACHE_KEY = "fgr-cache-v3";
+const CACHE_KEY = "fgr-cache-v4";
 
 const cacheCountEl = document.getElementById("cache-count");
 const clearCacheBtn = document.getElementById("clear-cache-btn");

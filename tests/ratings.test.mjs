@@ -534,3 +534,330 @@ describe("UI tag builder", () => {
     assert.equal(missTags[0].text, "未收录");
   });
 });
+
+describe("scoreName false-positive prevention", () => {
+  it("rejects ASCII letter-set false positives and weak CJK substring matches while matching clean punctuation/zero-width variants", () => {
+    assert.ok(
+      ratings.scoreName(
+        "GTA6 Grand Theft Auto VI",
+        "Grand Theft Auto: Vice City – The Definitive Edition"
+      ) < 60,
+      "GTA6 should score < 60 against Vice City Definitive Edition"
+    );
+
+    assert.ok(
+      ratings.scoreName("丧尸末日", "隔离区-丧尸末日生存") < 72,
+      "丧尸末日 should not reach match threshold against 隔离区-丧尸末日生存"
+    );
+
+    assert.equal(
+      ratings.scoreName("约翰 卡朋特 毒液突击队", "约翰·卡朋特：毒液突击队"),
+      100
+    );
+
+    assert.equal(
+      ratings.scoreName("Call of Duty Infinite Warfare\u200c", "Call of Duty®: Infinite Warfare"),
+      100
+    );
+  });
+
+  it("enforces sequel and Roman numeral guards without breaking matching sequels", () => {
+    assert.equal(
+      ratings.scoreName("GTA6 Grand Theft Auto VI", "Grand Theft Auto: Vice City"),
+      0
+    );
+    assert.equal(
+      ratings.scoreName("GTA6 Grand Theft Auto VI", "Grand Theft Auto V"),
+      0
+    );
+    assert.equal(ratings.scoreName("ASTRO BOT 2", "ASTRO BOT"), 0);
+    assert.equal(ratings.scoreName("Hades", "Hades II"), 0);
+
+    assert.ok(ratings.scoreName("Far Cry 6", "Far Cry® 6") >= 92);
+    assert.ok(
+      ratings.scoreName("Warhammer 40,000 Dawn of War IV", "Warhammer 40,000: Dawn of War IV") >=
+        92
+    );
+    assert.ok(ratings.scoreName("Crusader Kings III", "Crusader Kings III") >= 92);
+  });
+});
+
+describe("searchSteam hard filter on base games", () => {
+  it("returns null when SearchSuggestions returns only DLC (type !== 0)", async () => {
+    globalThis.fetch = async () =>
+      jsonResponse({
+        response: {
+          store_items: [
+            {
+              appid: 4742120,
+              type: 4,
+              name: "王国：两位君主 - 法老之地",
+              store_url_path: "app/4742120/Kingdom_Two_Crowns_Call_of_Olympus/",
+              reviews: {
+                summary_filtered: {
+                  review_count: 120,
+                  percent_positive: 88,
+                  review_score_label: "Very Positive"
+                }
+              }
+            }
+          ]
+        }
+      });
+
+    const match = await ratings.searchSteam("王国 两位君主 法老之地");
+    assert.equal(match, null);
+  });
+
+  it("returns only the type=0 base game when mixed with type=4 DLCs", async () => {
+    globalThis.fetch = async () =>
+      jsonResponse({
+        response: {
+          store_items: [
+            {
+              appid: 4742120,
+              type: 4,
+              name: "Kingdom Two Crowns: Pharaoh",
+              store_url_path: "app/4742120/Kingdom_Two_Crowns_Pharaoh/",
+              reviews: {
+                summary_filtered: {
+                  review_count: 100,
+                  percent_positive: 90,
+                  review_score_label: "Very Positive"
+                }
+              }
+            },
+            {
+              appid: 701160,
+              type: 0,
+              name: "Kingdom Two Crowns",
+              store_url_path: "app/701160/Kingdom_Two_Crowns/",
+              reviews: {
+                summary_filtered: {
+                  review_count: 25000,
+                  percent_positive: 91,
+                  review_score_label: "Very Positive"
+                }
+              }
+            }
+          ]
+        }
+      });
+
+    const match = await ratings.searchSteam("Kingdom Two Crowns");
+    assert.equal(match?.id, 701160);
+    assert.equal(match?.name, "Kingdom Two Crowns");
+  });
+});
+
+describe("candidate extraction and Steam AppID extraction helpers", () => {
+  it("extracts English candidates first and strips zero-width chars and release suffixes", async () => {
+    await import("../src/tags.js");
+    const extractCandidates = globalThis.FGRTags?.extractCandidates;
+    assert.equal(typeof extractCandidates, "function");
+
+    assert.deepEqual(
+      extractCandidates("丧尸末日（Zombie Apocalypse Together）免安装中文版"),
+      ["Zombie Apocalypse Together", "丧尸末日"]
+    );
+    assert.deepEqual(
+      extractCandidates("王国 两位君主 法老之地（Kingdom Two Crowns）v27034819全DLC中文版"),
+      ["Kingdom Two Crowns", "王国 两位君主 法老之地"]
+    );
+    assert.deepEqual(
+      extractCandidates("使命召唤13 无限战争（Call of Duty Infinite Warfare\u200c）v6.5免安装中文版"),
+      ["Call of Duty Infinite Warfare", "使命召唤13 无限战争"]
+    );
+    assert.deepEqual(
+      extractCandidates("使命召唤3（Call of Duty3）免安装英文版"),
+      ["Call of Duty3", "使命召唤3"]
+    );
+  });
+
+  it("extracts Steam AppID from CDN image/trailer URLs and ignores unrelated hosts", async () => {
+    await import("../src/tags.js");
+    const extractSteamAppIdFromUrls = globalThis.FGRTags?.extractSteamAppIdFromUrls;
+    assert.equal(typeof extractSteamAppIdFromUrls, "function");
+
+    assert.equal(
+      extractSteamAppIdFromUrls([
+        "https://shared.cdn.queniuqe.com/store_item_assets/steam/apps/2916700/header.jpg"
+      ]),
+      2916700
+    );
+    assert.equal(
+      extractSteamAppIdFromUrls([
+        "https://video.cdn.queniuqe.com/store_trailers/3259780/1498/hls.m3u8"
+      ]),
+      3259780
+    );
+    assert.equal(
+      extractSteamAppIdFromUrls(["https://pic1.imgdb.cn/i/abc.jpg"]),
+      null
+    );
+  });
+});
+
+describe("getRatings direct steamAppid and best-candidate selection", () => {
+  it("queries GetItems directly when steamAppid is provided without calling SearchSuggestions", async () => {
+    const calls = [];
+    globalThis.fetch = async (url) => {
+      const urlStr = String(url);
+      calls.push(urlStr);
+
+      if (urlStr.includes("IStoreQueryService/SearchSuggestions")) {
+        throw new Error("SearchSuggestions must not be called when steamAppid is provided");
+      }
+      if (urlStr.includes("IStoreBrowseService/GetItems")) {
+        const input = parseInputJson(urlStr);
+        assert.deepEqual(input?.ids, [{ appid: 2916700 }]);
+        return jsonResponse({
+          response: {
+            store_items: [
+              {
+                appid: 2916700,
+                type: 0,
+                name: "Attack on Titan 3",
+                reviews: {
+                  summary_filtered: {
+                    review_count: 5400,
+                    percent_positive: 91,
+                    review_score_label: "Very Positive"
+                  }
+                }
+              }
+            ]
+          }
+        });
+      }
+      if (urlStr.includes("api.xiaoheihe.cn/game/search/")) {
+        return jsonResponse({
+          status: "ok",
+          result: {
+            games: [
+              {
+                appid: 2916700,
+                steam_appid: 2916700,
+                name: "Attack on Titan 3",
+                score: "8.9",
+                type: "game",
+                platforms: ["steam"]
+              }
+            ]
+          }
+        });
+      }
+      throw new Error(`Unexpected URL: ${urlStr}`);
+    };
+
+    const result = await ratings.getRatings(["Attack on Titan 3", "兵长一米六3"], {
+      steamAppid: 2916700
+    });
+    assert.equal(result.matched?.appid, 2916700);
+    assert.equal(result.matched?.via, "page-appid");
+    assert.equal(result.steam?.appid, 2916700);
+    assert.equal(result.steam?.score, 91);
+    assert.equal(result.heybox?.score, "8.9");
+    assert.equal(
+      calls.filter((u) => u.includes("IStoreQueryService/SearchSuggestions")).length,
+      0
+    );
+  });
+
+  it('does not stop on weak Chinese substring match for ["丧尸末日", "Zombie Apocalypse Together"]', async () => {
+    globalThis.fetch = async (url) => {
+      const urlStr = String(url);
+      if (urlStr.includes("IStoreQueryService/SearchSuggestions")) {
+        const term = parseInputJson(urlStr)?.search_term;
+        if (term === "丧尸末日") {
+          return jsonResponse({
+            response: {
+              store_items: [
+                {
+                  appid: 9990001,
+                  type: 0,
+                  name: "隔离区-丧尸末日生存",
+                  store_url_path: "app/9990001/Quarantine_Zone/",
+                  reviews: {
+                    summary_filtered: {
+                      review_count: 350,
+                      percent_positive: 62,
+                      review_score_label: "Mixed"
+                    }
+                  }
+                }
+              ]
+            }
+          });
+        }
+        if (term === "Zombie Apocalypse Together") {
+          return jsonResponse({
+            response: {
+              store_items: [
+                {
+                  appid: 3344550,
+                  type: 0,
+                  name: "Zombie Apocalypse Together",
+                  store_url_path: "app/3344550/Zombie_Apocalypse_Together/",
+                  reviews: {
+                    summary_filtered: {
+                      review_count: 820,
+                      percent_positive: 88,
+                      review_score_label: "Very Positive"
+                    }
+                  }
+                }
+              ]
+            }
+          });
+        }
+      }
+      if (urlStr.includes("api.xiaoheihe.cn/game/search/")) {
+        return jsonResponse({ status: "ok", result: { games: [] } });
+      }
+      throw new Error(`Unexpected URL: ${urlStr}`);
+    };
+
+    const result = await ratings.getRatings(["丧尸末日", "Zombie Apocalypse Together"]);
+    assert.equal(result.steam?.appid, 3344550);
+    assert.equal(result.steam?.name, "Zombie Apocalypse Together");
+    assert.equal(result.steam?.score, 88);
+    assert.equal(result.query, "Zombie Apocalypse Together");
+  });
+
+  it('matches bilingual Steam title "Hela：鼠鼠奇旅" for ["鼠鼠奇旅", "Hela"]', async () => {
+    globalThis.fetch = async (url) => {
+      const urlStr = String(url);
+      if (urlStr.includes("IStoreQueryService/SearchSuggestions")) {
+        return jsonResponse({
+          response: {
+            store_items: [
+              {
+                appid: 2816610,
+                type: 0,
+                name: "Hela：鼠鼠奇旅",
+                store_url_path: "app/2816610/Hela/",
+                reviews: {
+                  summary_filtered: {
+                    review_count: 1500,
+                    percent_positive: 94,
+                    review_score_label: "Very Positive"
+                  }
+                }
+              }
+            ]
+          }
+        });
+      }
+      if (urlStr.includes("api.xiaoheihe.cn/game/search/")) {
+        return jsonResponse({ status: "ok", result: { games: [] } });
+      }
+      throw new Error(`Unexpected URL: ${urlStr}`);
+    };
+
+    const result = await ratings.getRatings(["鼠鼠奇旅", "Hela"]);
+    assert.equal(result.steam?.appid, 2816610);
+    assert.equal(result.steam?.name, "Hela：鼠鼠奇旅");
+    assert.equal(result.steam?.score, 94);
+  });
+});

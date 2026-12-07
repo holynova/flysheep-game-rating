@@ -5,38 +5,37 @@
 (() => {
   const processed = new WeakSet();
 
-  const LEADING_TAG_RE = /(?:【[^】]*】|\[[^\]]*\])/g;
-  const EMOJI_RE = /\p{Extended_Pictographic}/gu;
-  const PAREN_RE = /[（(]\s*([^（()）]+?)\s*[）)]/g;
-  // 结尾的版本号 / 汉化组 / DLC / 发布组等修饰词，循环剥离直到不再变化
-  const TAIL_RE =
-    /(?:\s*(?:v\d+(?:\.\d+)*[a-z]?|免安装|全DLC|学习版|免DVD|RUNE|TENOKE|FLT|CODEX|DOGE|SKIDROW|集成|豪华|中文版|中文|解锁|完整版?|官方|正版|PC|绿色版|单机版|汉化版|最终版|典藏版))+\s*$/i;
+  function collectUrlsFromContainer(container) {
+    if (!container) return [];
+    const urls = [];
+    const containerStyle = container.getAttribute?.("style");
+    if (containerStyle) urls.push(containerStyle);
 
-  function extractCandidates(rawTitle) {
-    let text = String(rawTitle || "").replace(/\s+/g, " ").trim();
-    text = text.replace(LEADING_TAG_RE, " ").replace(EMOJI_RE, " ").replace(/\s+/g, " ").trim();
-    if (!text) return [];
-
-    const parenMatches = [...text.matchAll(PAREN_RE)];
-    const english = parenMatches
-      .map((match) => match[1].trim())
-      .filter((value) => /^[a-z0-9]/i.test(value) && /[a-z]/i.test(value));
-
-    let zh = text.replace(PAREN_RE, " ").trim();
-    let previous;
-    do {
-      previous = zh;
-      zh = zh.replace(TAIL_RE, "").replace(/\s+/g, " ").trim();
-    } while (zh !== previous && zh);
-
-    const candidates = [];
-    if (zh && zh.length >= 2) candidates.push(zh);
-    for (const name of english) {
-      if (name.length >= 2 && !candidates.some((item) => item.toLowerCase() === name.toLowerCase())) {
-        candidates.push(name);
+    for (const img of container.querySelectorAll("img")) {
+      for (const attr of ["src", "data-src", "data-lazy-src", "srcset"]) {
+        const val = img.getAttribute(attr);
+        if (val) urls.push(val);
       }
     }
-    return candidates;
+    for (const link of container.querySelectorAll("a[href]")) {
+      const href = link.getAttribute("href");
+      if (href) urls.push(href);
+    }
+    for (const media of container.querySelectorAll("video, source")) {
+      for (const attr of ["src", "poster", "data-src"]) {
+        const val = media.getAttribute(attr);
+        if (val) urls.push(val);
+      }
+    }
+    for (const node of container.querySelectorAll("[data-url]")) {
+      const val = node.getAttribute("data-url");
+      if (val) urls.push(val);
+    }
+    for (const node of container.querySelectorAll("[style]")) {
+      const val = node.getAttribute("style");
+      if (val) urls.push(val);
+    }
+    return urls;
   }
 
   function getTitleTargets() {
@@ -44,14 +43,25 @@
 
     const detailTitle = document.querySelector("h3.blog-title");
     if (detailTitle && !processed.has(detailTitle)) {
-      targets.push({ mountAfter: detailTitle, title: detailTitle.textContent, isDetail: true });
+      const container = detailTitle.closest(".detail-content") || detailTitle.parentElement;
+      targets.push({
+        mountAfter: detailTitle,
+        title: detailTitle.textContent,
+        container,
+        isDetail: true
+      });
     }
 
     for (const article of document.querySelectorAll("article")) {
       if (article.dataset.fgr) continue;
       const titleEl = article.querySelector("h4.entry-title");
       if (!titleEl || processed.has(titleEl)) continue;
-      targets.push({ mountAfter: titleEl, title: titleEl.textContent, article });
+      targets.push({
+        mountAfter: titleEl,
+        title: titleEl.textContent,
+        container: article,
+        article
+      });
     }
     return targets;
   }
@@ -77,14 +87,20 @@
   }
 
   async function process(target) {
+    const { extractCandidates, extractSteamAppIdFromUrls } = globalThis.FGRTags;
     const candidates = extractCandidates(target.title);
-    if (!candidates.length) return;
+    const steamAppid = extractSteamAppIdFromUrls(collectUrlsFromContainer(target.container));
+    if (!candidates.length && !steamAppid) return;
 
     const bar = createLoadingBar();
     target.mountAfter.insertAdjacentElement("afterend", bar);
 
     try {
-      const data = await chrome.runtime.sendMessage({ type: "FGR_LOOKUP", candidates });
+      const data = await chrome.runtime.sendMessage({
+        type: "FGR_LOOKUP",
+        candidates,
+        steamAppid
+      });
       render(bar, data);
     } catch (error) {
       render(bar, { error: String(error?.message || error) });

@@ -16,47 +16,182 @@ const STEAM_LABELS = {
 
 // matchScore 低于该值的搜索结果视为不相关，避免张冠李戴
 const MIN_MATCH_SCORE = 55;
+const STEAM_MATCH_THRESHOLD = 72;
+const HIGH_CONFIDENCE_SCORE = 92;
 const CACHE_TTL_FULL_MS = 14 * 24 * 60 * 60 * 1000;
 const CACHE_TTL_PARTIAL_MS = 10 * 60 * 1000;
 const CACHE_TTL_MISS_MS = 24 * 60 * 60 * 1000;
 
+const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g;
+const ROMAN_MAP = {
+  ii: 2,
+  iii: 3,
+  iv: 4,
+  v: 5,
+  vi: 6,
+  vii: 7,
+  viii: 8,
+  ix: 9,
+  x: 10
+};
+
 export function normalizeTitle(value) {
   return String(value || "")
+    .replace(ZERO_WIDTH_RE, "")
     .toLowerCase()
-    .replace(/[\u2122\u00ae\u00a9:：'"`\u2018\u2019\u201c\u201d()[\]{}.,，。!！?？\-_\s]/g, "")
+    .replace(
+      /[\u2122\u00ae\u00a9:：'"`\u2018\u2019\u201c\u201d()[\]{}.,，。!！?？·\u00b7\u2022\u2013\u2014&/\\|+~\-_\s]/g,
+      ""
+    )
     .replace(/demo|试玩版|试用版|ost|soundtrack|原声带/g, "");
 }
 
+function hasCjk(value) {
+  return /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/.test(String(value || ""));
+}
+
+function isAsciiQuery(value) {
+  const cleaned = String(value || "").replace(ZERO_WIDTH_RE, "").trim();
+  return Boolean(cleaned) && /^[\x00-\x7F]+$/.test(cleaned);
+}
+
+function extractSequelNumbers(value) {
+  const cleaned = String(value || "")
+    .replace(ZERO_WIDTH_RE, "")
+    .replace(/\bv\d+(?:\.\d+)*[a-z]?\b/gi, " ")
+    .replace(/(\d),(?=\d{3}\b)/g, "$1");
+
+  const nums = new Set();
+
+  for (const match of cleaned.matchAll(/(?<![\d.])(\d+)(?![\d.%a-zA-Z])/g)) {
+    const num = Number(match[1]);
+    if (num >= 2 && num <= 20) nums.add(num);
+  }
+
+  for (const match of cleaned.matchAll(/(?<![a-z0-9])(ii|iii|iv|vi|vii|viii|ix)(?![a-z0-9])/gi)) {
+    nums.add(ROMAN_MAP[match[1].toLowerCase()]);
+  }
+
+  for (const match of cleaned.matchAll(
+    /(?:[\u4e00-\u9fff]|\S\s+)(v|x)(?=$|[\s:：\-–—/|)\]])/gi
+  )) {
+    const token = match[1];
+    const rest = cleaned.slice(match.index + match[0].length);
+    if (token === "x" && /^\s+\S/.test(rest)) continue;
+    nums.add(ROMAN_MAP[token.toLowerCase()]);
+  }
+
+  return nums;
+}
+
+function hasSequelConflict(query, candidate) {
+  const qNums = extractSequelNumbers(query);
+  const cNums = extractSequelNumbers(candidate);
+  if (qNums.size !== cNums.size) return true;
+  for (const num of qNums) {
+    if (!cNums.has(num)) return true;
+  }
+  return false;
+}
+
+function tokenizeAscii(value) {
+  const cleaned = String(value || "")
+    .replace(ZERO_WIDTH_RE, "")
+    .replace(/[\u2122\u00ae\u00a9]/g, "")
+    .replace(/(\d),(?=\d{3}\b)/g, "$1")
+    .replace(/\b(?:demo|ost|soundtrack)\b/gi, " ")
+    .replace(/([a-z])(\d)/gi, "$1 $2")
+    .replace(/(\d)([a-z])/gi, "$1 $2")
+    .toLowerCase();
+
+  return cleaned
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .map((token, idx) => {
+      if (token === "v" || token === "x") {
+        return idx > 0 ? String(ROMAN_MAP[token]) : token;
+      }
+      return ROMAN_MAP[token] ? String(ROMAN_MAP[token]) : token;
+    });
+}
+
+function getBigrams(value) {
+  const bigrams = new Set();
+  for (let i = 0; i < value.length - 1; i++) {
+    bigrams.add(value.slice(i, i + 2));
+  }
+  return bigrams;
+}
+
 export function scoreName(query, candidate) {
+  if (hasSequelConflict(query, candidate)) return 0;
+
   const q = normalizeTitle(query);
   const c = normalizeTitle(candidate);
   if (!q || !c) return 0;
   if (q === c) return 100;
-  if (c.includes(q) || q.includes(c)) {
-    const ratio = Math.min(q.length, c.length) / Math.max(q.length, c.length);
-    return Math.round(50 + ratio * 30);
+
+  if (q.length >= 2) {
+    const rawCandidate = String(candidate || "").replace(ZERO_WIDTH_RE, "");
+    const segments = rawCandidate
+      .split(/[:：/|–—]|\s+-\s+/)
+      .map((seg) => seg.trim())
+      .filter(Boolean);
+    if (
+      segments.length >= 2 &&
+      segments.some((seg) => hasCjk(seg)) &&
+      segments.some((seg) => !hasCjk(seg) && /[a-z]/i.test(seg)) &&
+      segments.some((seg) => normalizeTitle(seg) === q)
+    ) {
+      return HIGH_CONFIDENCE_SCORE;
+    }
   }
 
-  const qChars = new Set([...q]);
-  let overlap = 0;
-  for (const char of c) {
-    if (qChars.has(char)) overlap += 1;
+  if (isAsciiQuery(query) && !hasCjk(candidate)) {
+    const qTokens = tokenizeAscii(query);
+    const cTokens = tokenizeAscii(candidate);
+    if (!qTokens.length || !cTokens.length) return 0;
+    if (qTokens.join(" ") === cTokens.join(" ")) return 100;
+
+    const qSet = new Set(qTokens);
+    const cSet = new Set(cTokens);
+    let overlap = 0;
+    for (const token of qSet) {
+      if (cSet.has(token)) overlap += 1;
+    }
+    if (overlap === qSet.size && qTokens.length / cTokens.length >= 0.65) {
+      return Math.round(65 + (qTokens.length / cTokens.length) * 30);
+    }
+    const dice = (2 * overlap) / (qSet.size + cSet.size);
+    return Math.round(dice * 85);
   }
-  return Math.round((overlap / Math.max(q.length, c.length)) * 70);
+
+  if (c.includes(q) || q.includes(c)) {
+    const ratio = Math.min(q.length, c.length) / Math.max(q.length, c.length);
+    return Math.round(ratio * 92);
+  }
+
+  const qBigrams = getBigrams(q);
+  const cBigrams = getBigrams(c);
+  if (!qBigrams.size || !cBigrams.size) return 0;
+  let overlap = 0;
+  for (const bg of qBigrams) {
+    if (cBigrams.has(bg)) overlap += 1;
+  }
+  const dice = (2 * overlap) / (qBigrams.size + cBigrams.size);
+  return Math.round(dice * 85);
 }
 
 function exactTitleBoost(query, candidate) {
-  return normalizeTitle(query) === normalizeTitle(candidate) ? 45 : 0;
+  return !hasSequelConflict(query, candidate) && normalizeTitle(query) === normalizeTitle(candidate)
+    ? 45
+    : 0;
 }
 
 function secondaryTitlePenalty(name) {
   const value = String(name || "").toLowerCase();
   const secondaryTerms = ["redmod", "bonus content", "soundtrack", "demo", "dlc", "ost"];
   return secondaryTerms.some((term) => value.includes(term)) ? 55 : 0;
-}
-
-function isAsciiQuery(value) {
-  return /^[\x00-\x7F]+$/.test(String(value || "").trim());
 }
 
 function extractStoreSlug(item) {
@@ -132,10 +267,10 @@ export async function searchSteam(query) {
     "input_json",
     JSON.stringify({
       search_term: query,
-      max_results: 10,
+      max_results: 15,
       context: {
         language: isAsciiQuery(query) ? "english" : "schinese",
-        country_code: "CN"
+        country_code: "US"
       },
       data_request: {
         include_reviews: true
@@ -146,7 +281,7 @@ export async function searchSteam(query) {
   const data = await fetchJson(url);
   const items = Array.isArray(data?.response?.store_items) ? data.response.store_items : [];
   const ranked = items
-    .filter((item) => item?.appid && item?.name)
+    .filter((item) => item?.appid && item?.name && (item.type === undefined || item.type === 0))
     .map((item, index) => {
       const slug = extractStoreSlug(item);
       const slugName = slug ? slug.replace(/_/g, " ") : "";
@@ -158,20 +293,19 @@ export async function searchSteam(query) {
         exactTitleBoost(query, item.name),
         slugName ? exactTitleBoost(query, slugName) : 0
       );
-      const typePenalty = item.type !== undefined && item.type !== 0 ? 60 : 0;
 
       return {
         ...item,
         id: Number(item.appid),
         appid: Number(item.appid),
         store_url_slug: slug,
+        nameScore: bestNameScore,
         reviews: parseStoreItemReviews(item),
         matchScore:
           bestNameScore +
           bestExactBoost +
           Math.max(0, 90 - index * 20) -
-          secondaryTitlePenalty(item.name) -
-          typePenalty
+          secondaryTitlePenalty(item.name)
       };
     })
     .sort((a, b) => b.matchScore - a.matchScore);
@@ -187,7 +321,7 @@ export async function getSteamReviews(appid) {
       ids: [{ appid: Number(appid) }],
       context: {
         language: "schinese",
-        country_code: "CN"
+        country_code: "US"
       },
       data_request: {
         include_reviews: true
@@ -296,40 +430,43 @@ export function getCacheTtlMs(result) {
   return 0;
 }
 
-function isSteamTitleMatch(query, steamApp) {
-  if (!steamApp) return false;
-  if (exactTitleBoost(query, steamApp.name) || scoreName(query, steamApp.name) >= 60) {
-    return true;
-  }
+function getSteamTitleScore(query, steamApp) {
+  if (!steamApp) return 0;
   const slugName = steamApp.store_url_slug ? steamApp.store_url_slug.replace(/_/g, " ") : "";
-  return Boolean(
-    slugName && (exactTitleBoost(query, slugName) || scoreName(query, slugName) >= 60)
+  return Math.max(
+    scoreName(query, steamApp.name),
+    slugName ? scoreName(query, slugName) : 0
   );
 }
 
-// candidates：按优先级排列的游戏名候选（中文主名优先，英文括号名兜底）。
-export async function getRatings(candidates) {
+// candidates：按优先级排列的游戏名候选（英文原名优先，中文主名兜底）。
+// options.steamAppid：若页面已提取到精确 Steam AppID，直接查询评测并跳过模糊搜索。
+export async function getRatings(candidates, options = {}) {
   const queries = (Array.isArray(candidates) ? candidates : [candidates]).filter(Boolean);
-  let usedQuery = null;
-  let steam = null;
+  const directSteamAppid =
+    Number.isSafeInteger(Number(options?.steamAppid)) && Number(options.steamAppid) > 0
+      ? Number(options.steamAppid)
+      : null;
+
   let heybox = null;
-  let matched = null;
   let heyboxAuthRequired = false;
-  let bestUnreviewedSteam = null;
-  let bestUnreviewedMatched = null;
   const errors = [];
 
-  for (const query of queries) {
-    let steamApp = null;
+  if (directSteamAppid) {
+    let steam = null;
+    let matched = null;
     try {
-      steamApp = await searchSteam(query);
+      const reviews = await getSteamReviews(directSteamAppid);
+      steam = { ...reviews, name: reviews.name || queries[0] || "" };
+      matched = { appid: directSteamAppid, name: steam.name, via: "page-appid" };
     } catch (error) {
-      errors.push(`Steam搜索: ${error.message}`);
+      errors.push(`Steam评测: ${error.message}`);
     }
 
-    if (!heyboxAuthRequired) {
+    const heyboxQuery = queries[0] || steam?.name || "";
+    if (heyboxQuery) {
       try {
-        heybox = await searchHeybox(query, steamApp?.id);
+        heybox = await searchHeybox(heyboxQuery, directSteamAppid);
       } catch (error) {
         if (error?.code === "HEYBOX_LOGIN_REQUIRED") {
           heyboxAuthRequired = true;
@@ -340,58 +477,106 @@ export async function getRatings(candidates) {
       }
     }
 
-    if (isSteamTitleMatch(query, steamApp)) {
+    return {
+      query: queries[0] || steam?.name || String(directSteamAppid),
+      matched,
+      steam,
+      heybox: heybox && heybox.score ? heybox : null,
+      heyboxAuthRequired,
+      errors: errors.length ? errors : null
+    };
+  }
+
+  let bestQuery = null;
+  let bestSteam = null;
+  let bestMatched = null;
+  let bestSteamConfidence = 0;
+  let bestHeybox = null;
+  let bestUnreviewedSteam = null;
+  let bestUnreviewedMatched = null;
+
+  for (const query of queries) {
+    let steamApp = null;
+    try {
+      steamApp = await searchSteam(query);
+    } catch (error) {
+      errors.push(`Steam搜索: ${error.message}`);
+    }
+
+    let currentHeybox = null;
+    if (!heyboxAuthRequired && !bestHeybox) {
+      try {
+        currentHeybox = await searchHeybox(query, steamApp?.id);
+        if (currentHeybox?.score) bestHeybox = currentHeybox;
+      } catch (error) {
+        if (error?.code === "HEYBOX_LOGIN_REQUIRED") {
+          heyboxAuthRequired = true;
+        } else {
+          errors.push(`小黑盒: ${error.message}`);
+        }
+        currentHeybox = null;
+      }
+    }
+
+    let currentSteam = null;
+    let currentMatched = null;
+    let currentConfidence = 0;
+
+    const titleScore = getSteamTitleScore(query, steamApp);
+    if (steamApp && titleScore >= STEAM_MATCH_THRESHOLD) {
+      currentConfidence = titleScore;
       if (steamApp.reviews) {
-        steam = { ...steamApp.reviews, name: steamApp.name || steamApp.reviews.name };
-        matched = { appid: steamApp.id, name: steamApp.name, via: "steam" };
+        currentSteam = { ...steamApp.reviews, name: steamApp.name || steamApp.reviews.name };
+        currentMatched = { appid: steamApp.id, name: steamApp.name, via: "steam" };
       } else {
         try {
           const reviews = await getSteamReviews(steamApp.id);
-          steam = { ...reviews, name: steamApp.name || reviews.name };
-          matched = { appid: steamApp.id, name: steamApp.name, via: "steam" };
+          currentSteam = { ...reviews, name: steamApp.name || reviews.name };
+          currentMatched = { appid: steamApp.id, name: steamApp.name, via: "steam" };
         } catch (error) {
           errors.push(`Steam评测: ${error.message}`);
-          steam = null;
         }
       }
     } else {
-      const suggestion = heybox?.steamAppidSuggestion;
+      const suggestion = (currentHeybox || bestHeybox)?.steamAppidSuggestion;
       const heyboxSteamAppid =
-        suggestion && suggestion.appid && suggestion.matchScore >= 60
+        suggestion && suggestion.appid && suggestion.matchScore >= STEAM_MATCH_THRESHOLD
           ? Number(suggestion.appid)
           : 0;
       if (heyboxSteamAppid) {
+        currentConfidence = Math.min(90, suggestion.matchScore);
         try {
           const reviews = await getSteamReviews(heyboxSteamAppid);
-          steam = { ...reviews, name: reviews.name || heybox.name };
-          matched = { appid: heyboxSteamAppid, name: steam.name, via: "heybox" };
+          currentSteam = { ...reviews, name: reviews.name || (currentHeybox || bestHeybox).name };
+          currentMatched = { appid: heyboxSteamAppid, name: currentSteam.name, via: "heybox" };
         } catch (error) {
           errors.push(`Steam评测: ${error.message}`);
-          steam = null;
         }
       }
     }
 
-    if (steam && steam.score === null) {
+    if (currentSteam && currentSteam.score === null) {
       if (!bestUnreviewedSteam) {
-        bestUnreviewedSteam = steam;
-        bestUnreviewedMatched = matched;
+        bestUnreviewedSteam = currentSteam;
+        bestUnreviewedMatched = currentMatched;
       }
-      steam = null;
-      matched = null;
+    } else if (currentSteam && currentConfidence > bestSteamConfidence) {
+      bestSteam = currentSteam;
+      bestMatched = currentMatched;
+      bestSteamConfidence = currentConfidence;
+      bestQuery = query;
     }
 
-    if ((steam && steam.score !== null) || heybox?.score) {
-      usedQuery = query;
+    if (bestSteam && bestSteamConfidence >= HIGH_CONFIDENCE_SCORE) {
       break;
     }
   }
 
   return {
-    query: usedQuery || queries[0] || "",
-    matched: matched || bestUnreviewedMatched,
-    steam: steam || bestUnreviewedSteam,
-    heybox: heybox && heybox.score ? heybox : null,
+    query: bestQuery || queries[0] || "",
+    matched: bestMatched || bestUnreviewedMatched,
+    steam: bestSteam || bestUnreviewedSteam,
+    heybox: bestHeybox && bestHeybox.score ? bestHeybox : null,
     heyboxAuthRequired,
     errors: errors.length ? errors : null
   };
