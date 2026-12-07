@@ -3,6 +3,63 @@
 ((root) => {
   const HEYBOX_LOGIN_TIP =
     "小黑盒搜索接口现需登录，点击前往 xiaoheihe.cn 登录后刷新即可显示";
+  const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g;
+  const LEADING_TAG_RE = /(?:【[^】]*】|\[[^\]]*\])/g;
+  const EMOJI_RE = /\p{Extended_Pictographic}/gu;
+  const PAREN_RE = /[（(]\s*([^（()）]+?)\s*[）)]/g;
+  const TAIL_RE =
+    /(?:\s*(?:v\d+(?:\.\d+)*[a-z]?|免安装|全DLC|学习版|免DVD|RUNE|TENOKE|FLT|CODEX|DOGE|SKIDROW|集成|豪华|中文版|英文版|日文版|多国语言|中文|解锁|完整版?|官方|正版|PC|绿色版|单机版|汉化版|最终版|典藏版|魔改补丁|修改器|全版本))+\s*$/i;
+  const STEAM_APPID_URL_RE =
+    /(?:store\.steampowered\.com\/app|steam\/apps|store_trailers)\/(\d+)/i;
+
+  function extractCandidates(rawTitle) {
+    let text = String(rawTitle || "")
+      .replace(ZERO_WIDTH_RE, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    text = text.replace(LEADING_TAG_RE, " ").replace(EMOJI_RE, " ").replace(/\s+/g, " ").trim();
+    if (!text) return [];
+
+    const parenMatches = [...text.matchAll(PAREN_RE)];
+    const english = parenMatches
+      .map((match) => match[1].replace(ZERO_WIDTH_RE, "").trim())
+      .filter((value) => /^[a-z0-9]/i.test(value) && /[a-z]/i.test(value));
+
+    let zh = text.replace(PAREN_RE, " ").trim();
+    let previous;
+    do {
+      previous = zh;
+      zh = zh.replace(TAIL_RE, "").replace(/\s+/g, " ").trim();
+    } while (zh !== previous && zh);
+
+    const candidates = [];
+    const addCandidate = (value) => {
+      if (
+        value &&
+        value.length >= 2 &&
+        !candidates.some((item) => item.toLowerCase() === value.toLowerCase())
+      ) {
+        candidates.push(value);
+      }
+    };
+
+    for (const name of english) addCandidate(name);
+    addCandidate(zh);
+    return candidates;
+  }
+
+  function extractSteamAppIdFromUrls(urls) {
+    if (!urls) return null;
+    for (const raw of urls) {
+      if (!raw) continue;
+      const match = String(raw).match(STEAM_APPID_URL_RE);
+      if (match) {
+        const appid = Number(match[1]);
+        if (Number.isSafeInteger(appid) && appid > 0) return appid;
+      }
+    }
+    return null;
+  }
 
   function formatCount(value) {
     const count = Number(value);
@@ -128,5 +185,11 @@
     return el;
   }
 
-  root.FGRTags = { formatCount, buildRatingTags, makeTag };
+  root.FGRTags = {
+    extractCandidates,
+    extractSteamAppIdFromUrls,
+    formatCount,
+    buildRatingTags,
+    makeTag
+  };
 })(globalThis);

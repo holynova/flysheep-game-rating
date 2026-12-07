@@ -28,68 +28,81 @@
 }
 
 /* 传奇（金） */
-.fgr-grade-gold {
-  color: #ffd54a;
-  border-color: #c8961e;
+.fgr-tag.fgr-grade-gold,
+.fgr-tags a.fgr-tag.fgr-grade-gold {
+  color: #ffd54a !important;
+  border-color: #c8961e !important;
   box-shadow: 0 0 7px rgba(255, 204, 51, 0.45), inset 0 0 6px rgba(255, 204, 51, 0.15);
 }
 
 /* 史诗（紫） */
-.fgr-grade-purple {
-  color: #d18cff;
-  border-color: #a335ee;
+.fgr-tag.fgr-grade-purple,
+.fgr-tags a.fgr-tag.fgr-grade-purple {
+  color: #d18cff !important;
+  border-color: #a335ee !important;
   box-shadow: 0 0 6px rgba(163, 53, 238, 0.4), inset 0 0 6px rgba(163, 53, 238, 0.14);
 }
 
 /* 稀有（蓝） */
-.fgr-grade-blue {
-  color: #66aaff;
-  border-color: #0070dd;
+.fgr-tag.fgr-grade-blue,
+.fgr-tags a.fgr-tag.fgr-grade-blue {
+  color: #66aaff !important;
+  border-color: #0070dd !important;
   box-shadow: 0 0 5px rgba(0, 112, 221, 0.35);
 }
 
 /* 优秀（绿） */
-.fgr-grade-green {
-  color: #6fe08a;
-  border-color: #2eb849;
+.fgr-tag.fgr-grade-green,
+.fgr-tags a.fgr-tag.fgr-grade-green {
+  color: #6fe08a !important;
+  border-color: #2eb849 !important;
   box-shadow: 0 0 4px rgba(46, 184, 73, 0.3);
 }
 
 /* 普通（白） */
-.fgr-grade-white {
-  color: #e3e3e3;
-  border-color: #8f8f8f;
+.fgr-tag.fgr-grade-white,
+.fgr-tags a.fgr-tag.fgr-grade-white {
+  color: #e3e3e3 !important;
+  border-color: #8f8f8f !important;
 }
 
-/* 未收录 */
-.fgr-grade-none {
-  color: #9b9b9b;
-  border-color: #565656;
-  opacity: 0.8;
+/* 未收录 / 待登录 */
+.fgr-tag.fgr-grade-none,
+.fgr-tags a.fgr-tag.fgr-grade-none {
+  color: #9b9b9b !important;
+  border-color: #565656 !important;
+  opacity: 0.85;
   font-weight: 500;
 }
 
-/* 可点击的标签（Steam / 小黑盒跳转链接） */
-a.fgr-tag {
-  text-decoration: none;
+/* 可点击的标签（Steam / 小黑盒跳转链接），防止被站点主题 a 样式覆盖 */
+.fgr-tags a.fgr-tag,
+.fgr-tags a.fgr-tag:link,
+.fgr-tags a.fgr-tag:visited {
+  text-decoration: none !important;
+  border-style: solid !important;
+  outline: none !important;
   cursor: pointer;
   transition: filter 0.15s ease, box-shadow 0.15s ease;
 }
 
-a.fgr-tag:hover {
-  filter: brightness(1.3);
-  border-color: currentColor;
-  text-decoration: none;
+.fgr-tags a.fgr-tag:hover,
+.fgr-tags a.fgr-tag:active {
+  filter: brightness(1.25);
+  text-decoration: none !important;
+  border-style: solid !important;
 }
 
-a.fgr-tag:visited {
-  color: inherit;
+.fgr-tags a.fgr-tag:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.65) !important;
+  outline-offset: 2px;
 }
 
 /* 查询失败 */
-.fgr-grade-err {
-  color: #ff8a80;
-  border-color: #b3453c;
+.fgr-tag.fgr-grade-err,
+.fgr-tags a.fgr-tag.fgr-grade-err {
+  color: #ff8a80 !important;
+  border-color: #b3453c !important;
 }
 
 .fgr-tags[data-state="loading"] .fgr-tag {
