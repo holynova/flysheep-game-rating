@@ -1,11 +1,11 @@
 // 后台 Service Worker：负责评分查询、缓存与并发控制。
 // 内容脚本只做标题解析与标签注入，所有网络请求集中在这里。
 
-import { getRatings, gradeFromScore } from "./ratings.js";
+import { getCacheTtlMs, getRatings, gradeFromScore } from "./ratings.js";
 
-// v2：v1 缓存于 appreviews 被墙时期写入，缺少 Steam 数据，直接弃用
-const CACHE_KEY = "fgr-cache-v2";
-const TTL_MS = 14 * 24 * 60 * 60 * 1000;
+// v3：切换到 Steam Store Web API + 分级缓存 TTL，弃用旧缓存
+const CACHE_KEY = "fgr-cache-v3";
+const FALLBACK_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 800;
 const MAX_CONCURRENT = 3;
 
@@ -68,7 +68,9 @@ async function lookup(candidates) {
         grade: gradeFromScore(Number(payload.heybox.score) * 10, Number.POSITIVE_INFINITY)
       }
     : null;
-  const found = Boolean(steam || heybox);
+  const hasSteamScore =
+    steam !== null && steam.score !== null && steam.score !== undefined;
+  const found = Boolean(hasSteamScore || heybox?.score);
   return { ...payload, steam, heybox, found };
 }
 
@@ -79,7 +81,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const request = (async () => {
     const cache = await readCache();
     const hit = cache[key];
-    if (hit && Date.now() - hit.fetchedAt < TTL_MS) {
+    const now = Date.now();
+    const isFresh =
+      hit &&
+      (hit.expiresAt ? now < hit.expiresAt : now - hit.fetchedAt < FALLBACK_TTL_MS);
+    if (isFresh) {
       return { ...hit.data, cached: true };
     }
     const pending = inflight.get(key);
@@ -87,9 +93,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     const promise = lookup(message.candidates || [message.query])
       .then(async (data) => {
-        const fresh = await readCache();
-        fresh[key] = { fetchedAt: Date.now(), data };
-        await writeCache(fresh);
+        const ttl = getCacheTtlMs(data);
+        if (ttl > 0) {
+          const cachedAt = Date.now();
+          const fresh = await readCache();
+          fresh[key] = { fetchedAt: cachedAt, expiresAt: cachedAt + ttl, data };
+          await writeCache(fresh);
+        }
         return { ...data, cached: false };
       })
       .finally(() => inflight.delete(key));

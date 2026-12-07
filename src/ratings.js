@@ -1,5 +1,5 @@
 // 评分查询核心逻辑，移植自 holynova/game-rating-lookup（MIT）。
-// 数据源：Steam 商店搜索 / 评测摘要接口，小黑盒游戏搜索接口。
+// 数据源：Steam Store Web API（SearchSuggestions / GetItems），小黑盒游戏搜索接口。
 
 const STEAM_LABELS = {
   "Overwhelmingly Positive": "好评如潮",
@@ -16,6 +16,9 @@ const STEAM_LABELS = {
 
 // matchScore 低于该值的搜索结果视为不相关，避免张冠李戴
 const MIN_MATCH_SCORE = 55;
+const CACHE_TTL_FULL_MS = 14 * 24 * 60 * 60 * 1000;
+const CACHE_TTL_PARTIAL_MS = 10 * 60 * 1000;
+const CACHE_TTL_MISS_MS = 24 * 60 * 60 * 1000;
 
 export function normalizeTitle(value) {
   return String(value || "")
@@ -52,157 +55,151 @@ function secondaryTitlePenalty(name) {
   return secondaryTerms.some((term) => value.includes(term)) ? 55 : 0;
 }
 
-async function fetchJson(url) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { accept: "application/json,text/plain,*/*" }
-    });
-    if (!response.ok) throw new Error(`${response.status} from ${url.hostname}`);
-    return await response.json();
-  } catch (error) {
-    if (error.name === "AbortError") throw new Error(`查询超时: ${url.hostname}`);
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
+function isAsciiQuery(value) {
+  return /^[\x00-\x7F]+$/.test(String(value || "").trim());
 }
 
-async function fetchText(url) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { accept: "text/html,*/*" }
-    });
-    if (!response.ok) throw new Error(`${response.status} from ${url.hostname}`);
-    return await response.text();
-  } catch (error) {
-    if (error.name === "AbortError") throw new Error(`查询超时: ${url.hostname}`);
-    throw error;
-  } finally {
-    clearTimeout(timer);
+function extractStoreSlug(item) {
+  if (item?.store_url_slug) return String(item.store_url_slug);
+  const path = String(item?.store_url_path || "");
+  const match = path.match(/^app\/\d+\/([^/?#]+)/i);
+  return match ? match[1] : "";
+}
+
+function parseStoreItemReviews(item) {
+  const summary = item?.reviews?.summary_filtered;
+  if (!summary) return null;
+  const total = Number(summary.review_count || 0);
+  const rawPercent = summary.percent_positive;
+  const score =
+    total > 0 &&
+    rawPercent !== null &&
+    rawPercent !== undefined &&
+    rawPercent !== "" &&
+    Number.isFinite(Number(rawPercent))
+      ? Number(rawPercent)
+      : null;
+  const rawLabel = summary.review_score_label || "";
+  const label = STEAM_LABELS[rawLabel] || rawLabel || "暂无用户评测";
+
+  return {
+    appid: Number(item.appid),
+    name: item.name || "",
+    label,
+    positive: 0,
+    negative: 0,
+    total,
+    score
+  };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchJson(url, options = {}) {
+  const maxAttempts = 2;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const init = {
+        signal: controller.signal,
+        headers: { accept: "application/json,text/plain,*/*" }
+      };
+      if (options.credentials) init.credentials = options.credentials;
+      const response = await fetch(url, init);
+      if (!response.ok) {
+        const error = new Error(`${response.status} from ${url.hostname}`);
+        if (response.status >= 400 && response.status < 500) error.noRetry = true;
+        throw error;
+      }
+      return await response.json();
+    } catch (error) {
+      const normalized =
+        error?.name === "AbortError" ? new Error(`查询超时: ${url.hostname}`) : error;
+      if (normalized?.noRetry || attempt >= maxAttempts) throw normalized;
+      await sleep(400);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
 export async function searchSteam(query) {
-  const url = new URL("https://store.steampowered.com/api/storesearch/");
-  url.searchParams.set("term", query);
-  url.searchParams.set("l", "schinese");
-  url.searchParams.set("cc", "cn");
+  const url = new URL("https://api.steampowered.com/IStoreQueryService/SearchSuggestions/v1/");
+  url.searchParams.set(
+    "input_json",
+    JSON.stringify({
+      search_term: query,
+      max_results: 10,
+      context: {
+        language: isAsciiQuery(query) ? "english" : "schinese",
+        country_code: "CN"
+      },
+      data_request: {
+        include_reviews: true
+      }
+    })
+  );
 
   const data = await fetchJson(url);
-  const items = Array.isArray(data.items) ? data.items : [];
+  const items = Array.isArray(data?.response?.store_items) ? data.response.store_items : [];
   const ranked = items
-    .filter((item) => item?.id && item?.name)
-    .map((item, index) => ({
-      ...item,
-      matchScore:
-        scoreName(query, item.name) +
-        exactTitleBoost(query, item.name) +
-        Math.max(0, 90 - index * 20) -
-        secondaryTitlePenalty(item.name)
-    }))
+    .filter((item) => item?.appid && item?.name)
+    .map((item, index) => {
+      const slug = extractStoreSlug(item);
+      const slugName = slug ? slug.replace(/_/g, " ") : "";
+      const bestNameScore = Math.max(
+        scoreName(query, item.name),
+        slugName ? scoreName(query, slugName) : 0
+      );
+      const bestExactBoost = Math.max(
+        exactTitleBoost(query, item.name),
+        slugName ? exactTitleBoost(query, slugName) : 0
+      );
+      const typePenalty = item.type !== undefined && item.type !== 0 ? 60 : 0;
+
+      return {
+        ...item,
+        id: Number(item.appid),
+        appid: Number(item.appid),
+        store_url_slug: slug,
+        reviews: parseStoreItemReviews(item),
+        matchScore:
+          bestNameScore +
+          bestExactBoost +
+          Math.max(0, 90 - index * 20) -
+          secondaryTitlePenalty(item.name) -
+          typePenalty
+      };
+    })
     .sort((a, b) => b.matchScore - a.matchScore);
 
   return ranked[0] || null;
 }
 
 export async function getSteamReviews(appid) {
-  try {
-    return await getSteamReviewsApi(appid);
-  } catch (error) {
-    // appreviews 接口在某些网络环境下会被 302 到商店首页（评测数据墙），回退到商店页解析
-    try {
-      return await getSteamReviewsFromStorePage(appid);
-    } catch (fallbackError) {
-      throw new Error(`${error.message}; 商店页回退: ${fallbackError.message}`);
-    }
-  }
-}
+  const url = new URL("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/");
+  url.searchParams.set(
+    "input_json",
+    JSON.stringify({
+      ids: [{ appid: Number(appid) }],
+      context: {
+        language: "schinese",
+        country_code: "CN"
+      },
+      data_request: {
+        include_reviews: true
+      }
+    })
+  );
 
-async function getSteamReviewsApi(appid) {
-  const url = new URL(`https://store.steampowered.com/appreviews/${appid}`);
-  url.searchParams.set("json", "1");
-  url.searchParams.set("language", "schinese");
-  url.searchParams.set("purchase_type", "all");
-  url.searchParams.set("num_per_page", "0");
-
-  const response = await fetch(url, {
-    headers: { accept: "application/json,text/plain,*/*" },
-    signal: AbortSignal.timeout(15000)
-  });
-  // 被重定向到商店首页时拿到的是 HTML 而非评测 JSON，视为失败
-  if (!response.ok || response.redirected) {
-    throw new Error(`appreviews ${response.status}${response.redirected ? "(被重定向)" : ""}`);
-  }
-  const data = await response.json();
-  const summary = data.query_summary || {};
-  const positive = Number(summary.total_positive || 0);
-  const negative = Number(summary.total_negative || 0);
-  const total = Number(summary.total_reviews || positive + negative || 0);
-  const label = summary.review_score_desc || STEAM_LABELS[summary.review_score_desc] || "暂无用户评测";
-
-  return {
-    appid,
-    label,
-    positive,
-    negative,
-    total,
-    score: total > 0 ? Math.round((positive / Math.max(total, 1)) * 100) : null
-  };
-}
-
-// 从商店页侧栏解析总评：好评率%、评测数、评价标签（与界面语言无关的正则）。
-// 行结构：<a class="user_reviews_summary_row" data-tooltip-html="96% of the ... positive">
-//           <span class="game_review_summary ...">Overwhelmingly Positive</span>
-//           <span class="responsive_hidden"> (66,162) </span> ...
-const ROW_RE =
-  /<a[^>]*user_reviews_summary_row[^>]*data-tooltip-html="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g;
-const LABEL_RE = /game_review_summary[^>]*>([^<]+)</;
-const COUNT_RE = /responsive_hidden">\s*\(([\d,\s]+)\)/;
-const RECENT_RE = /last 30 days|最近 ?30 ?天|最近30日内/;
-
-function parseStoreReviewRows(html) {
-  const rows = [];
-  for (const match of String(html || "").matchAll(ROW_RE)) {
-    const [, tooltip, body] = match;
-    const labelMatch = body.match(LABEL_RE);
-    const countMatch = body.match(COUNT_RE);
-    const percentMatch = tooltip.match(/(\d+)%/);
-    if (!labelMatch || !percentMatch) continue;
-    const count = countMatch ? Number(countMatch[1].replace(/[,\s]/g, "")) : 0;
-    rows.push({
-      label: labelMatch[1].trim(),
-      count,
-      percent: Number(percentMatch[1]),
-      recent: RECENT_RE.test(tooltip)
-    });
-  }
-  return rows;
-}
-
-async function getSteamReviewsFromStorePage(appid) {
-  const url = `https://store.steampowered.com/app/${appid}/?l=schinese`;
-  const html = await fetchText(url);
-  const rows = parseStoreReviewRows(html);
-  // 过滤掉“最近 30 天”行后取评测数最多的一行（即总评）
-  const all = rows
-    .filter((row) => !row.recent && row.count > 0)
-    .sort((a, b) => b.count - a.count)[0];
-  if (!all) throw new Error("商店页未找到总评数据");
-
-  return {
-    appid,
-    label: STEAM_LABELS[all.label] || all.label,
-    positive: 0,
-    negative: 0,
-    total: all.count,
-    score: all.percent
-  };
+  const data = await fetchJson(url);
+  const item = Array.isArray(data?.response?.store_items) ? data.response.store_items[0] : null;
+  const parsed = item ? parseStoreItemReviews(item) : null;
+  if (!parsed) throw new Error(`Steam 未返回评测数据 (appid ${appid})`);
+  return parsed;
 }
 
 export async function searchHeybox(query, steamAppid = null) {
@@ -211,7 +208,16 @@ export async function searchHeybox(query, steamAppid = null) {
   url.searchParams.set("version", "999.0.0");
   url.searchParams.set("q", query);
 
-  const data = await fetchJson(url);
+  const data = await fetchJson(url, { credentials: "include" });
+  if (data?.status === "login") {
+    const err = new Error(data.msg || "请登录后使用该功能");
+    err.code = "HEYBOX_LOGIN_REQUIRED";
+    throw err;
+  }
+  if (data?.status && data.status !== "ok") {
+    throw new Error(data.msg || data.status);
+  }
+
   const games = Array.isArray(data.result?.games) ? data.result.games : [];
   const ranked = games
     .filter((game) => game?.name && (game.score || game.score_desc))
@@ -271,6 +277,36 @@ export function gradeFromScore(score100, count = 0) {
   return "white";
 }
 
+export function getCacheTtlMs(result) {
+  const hasSteamScore =
+    result?.steam?.score !== null && result?.steam?.score !== undefined;
+  const found =
+    typeof result?.found === "boolean"
+      ? result.found
+      : Boolean(hasSteamScore || result?.heybox?.score);
+  const hasIssue = Boolean(
+    (Array.isArray(result?.errors) && result.errors.length > 0) ||
+      result?.error ||
+      result?.heyboxAuthRequired
+  );
+
+  if (found && !hasIssue) return CACHE_TTL_FULL_MS;
+  if (found && hasIssue) return CACHE_TTL_PARTIAL_MS;
+  if (!found && !hasIssue) return CACHE_TTL_MISS_MS;
+  return 0;
+}
+
+function isSteamTitleMatch(query, steamApp) {
+  if (!steamApp) return false;
+  if (exactTitleBoost(query, steamApp.name) || scoreName(query, steamApp.name) >= 60) {
+    return true;
+  }
+  const slugName = steamApp.store_url_slug ? steamApp.store_url_slug.replace(/_/g, " ") : "";
+  return Boolean(
+    slugName && (exactTitleBoost(query, slugName) || scoreName(query, slugName) >= 60)
+  );
+}
+
 // candidates：按优先级排列的游戏名候选（中文主名优先，英文括号名兜底）。
 export async function getRatings(candidates) {
   const queries = (Array.isArray(candidates) ? candidates : [candidates]).filter(Boolean);
@@ -278,6 +314,9 @@ export async function getRatings(candidates) {
   let steam = null;
   let heybox = null;
   let matched = null;
+  let heyboxAuthRequired = false;
+  let bestUnreviewedSteam = null;
+  let bestUnreviewedMatched = null;
   const errors = [];
 
   for (const query of queries) {
@@ -288,21 +327,33 @@ export async function getRatings(candidates) {
       errors.push(`Steam搜索: ${error.message}`);
     }
 
-    try {
-      heybox = await searchHeybox(query, steamApp?.id);
-    } catch (error) {
-      errors.push(`小黑盒: ${error.message}`);
-      heybox = null;
+    if (!heyboxAuthRequired) {
+      try {
+        heybox = await searchHeybox(query, steamApp?.id);
+      } catch (error) {
+        if (error?.code === "HEYBOX_LOGIN_REQUIRED") {
+          heyboxAuthRequired = true;
+        } else {
+          errors.push(`小黑盒: ${error.message}`);
+        }
+        heybox = null;
+      }
     }
 
-    let targetAppid = null;
-    let targetName = null;
-    let via = null;
-
-    if (steamApp && (exactTitleBoost(query, steamApp.name) || scoreName(query, steamApp.name) >= 60)) {
-      targetAppid = steamApp.id;
-      targetName = steamApp.name;
-      via = "steam";
+    if (isSteamTitleMatch(query, steamApp)) {
+      if (steamApp.reviews) {
+        steam = { ...steamApp.reviews, name: steamApp.name || steamApp.reviews.name };
+        matched = { appid: steamApp.id, name: steamApp.name, via: "steam" };
+      } else {
+        try {
+          const reviews = await getSteamReviews(steamApp.id);
+          steam = { ...reviews, name: steamApp.name || reviews.name };
+          matched = { appid: steamApp.id, name: steamApp.name, via: "steam" };
+        } catch (error) {
+          errors.push(`Steam评测: ${error.message}`);
+          steam = null;
+        }
+      }
     } else {
       const suggestion = heybox?.steamAppidSuggestion;
       const heyboxSteamAppid =
@@ -310,23 +361,27 @@ export async function getRatings(candidates) {
           ? Number(suggestion.appid)
           : 0;
       if (heyboxSteamAppid) {
-        targetAppid = heyboxSteamAppid;
-        targetName = heybox.name;
-        via = "heybox";
+        try {
+          const reviews = await getSteamReviews(heyboxSteamAppid);
+          steam = { ...reviews, name: reviews.name || heybox.name };
+          matched = { appid: heyboxSteamAppid, name: steam.name, via: "heybox" };
+        } catch (error) {
+          errors.push(`Steam评测: ${error.message}`);
+          steam = null;
+        }
       }
     }
 
-    if (targetAppid) {
-      try {
-        steam = await getSteamReviews(targetAppid);
-        matched = { appid: targetAppid, name: targetName, via };
-      } catch (error) {
-        errors.push(`Steam评测: ${error.message}`);
-        steam = null;
+    if (steam && steam.score === null) {
+      if (!bestUnreviewedSteam) {
+        bestUnreviewedSteam = steam;
+        bestUnreviewedMatched = matched;
       }
+      steam = null;
+      matched = null;
     }
 
-    if (steam || heybox) {
+    if ((steam && steam.score !== null) || heybox?.score) {
       usedQuery = query;
       break;
     }
@@ -334,9 +389,10 @@ export async function getRatings(candidates) {
 
   return {
     query: usedQuery || queries[0] || "",
-    matched,
-    steam,
+    matched: matched || bestUnreviewedMatched,
+    steam: steam || bestUnreviewedSteam,
     heybox: heybox && heybox.score ? heybox : null,
+    heyboxAuthRequired,
     errors: errors.length ? errors : null
   };
 }
