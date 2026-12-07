@@ -10,3 +10,6 @@ __pycache__/
 # OS files
 Thumbs.db
 .DS_Store
+
+# Chrome generated DNR ruleset metadata when loading unpacked
+_metadata/

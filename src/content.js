@@ -67,65 +67,11 @@
     return bar;
   }
 
-  function formatCount(value) {
-    const count = Number(value);
-    if (!Number.isFinite(count) || count <= 0) return "";
-    return count >= 10000 ? `${(count / 10000).toFixed(1)}万` : String(count);
-  }
-
-  function makeTag(tag) {
-    const el = document.createElement(tag.href ? "a" : "span");
-    el.className = `fgr-tag ${tag.cls}`;
-    el.textContent = tag.text;
-    el.title = tag.tip;
-    if (tag.href) {
-      el.href = tag.href;
-      el.target = "_blank";
-      el.rel = "noopener noreferrer";
-    }
-    return el;
-  }
-
   function render(bar, data) {
     bar.textContent = "";
     bar.dataset.state = "ready";
-    const tags = [];
-
-    if (data?.steam?.score !== null && data?.steam?.score !== undefined) {
-      const countText = formatCount(data.steam.total);
-      tags.push({
-        cls: `fgr-grade-${data.steam.grade}`,
-        text: `Steam ${data.steam.score}%`,
-        tip: `${data.steam.name || ""}，${data.steam.label}${countText ? `，${countText}条评测` : ""}，点击打开 Steam 商店页`,
-        href: data.steam.appid ? `https://store.steampowered.com/app/${data.steam.appid}/` : null
-      });
-    }
-    if (data?.heybox?.score) {
-      const heyboxAppid = data.heybox.appid || data.heybox.steamAppid;
-      tags.push({
-        cls: `fgr-grade-${data.heybox.grade}`,
-        text: `小黑盒 ${data.heybox.score}`,
-        tip: `小黑盒匹配：${data.heybox.name || ""}（满分10分），点击打开小黑盒页面`,
-        href: heyboxAppid ? `https://www.xiaoheihe.cn/app/topic/game/pc/${heyboxAppid}` : null
-      });
-    }
-    // 有小黑盒但 Steam 缺失时给出可见的提示，而不是静默不显示
-    if (!data?.steam && tags.length) {
-      tags.push({
-        cls: "fgr-grade-none",
-        text: data?.errors ? "Steam 失败" : "Steam 未匹配",
-        tip: data?.errors ? data.errors.join("；") : "Steam 搜索无匹配结果"
-      });
-    }
-    if (!tags.length) {
-      tags.push({
-        cls: data?.error ? "fgr-grade-err" : "fgr-grade-none",
-        text: data?.error ? "查询失败" : "未收录",
-        tip: data?.error || "Steam 与小黑盒均未匹配到该游戏"
-      });
-    }
-
-    for (const tag of tags) {
+    const { buildRatingTags, makeTag } = globalThis.FGRTags;
+    for (const tag of buildRatingTags(data)) {
       bar.appendChild(makeTag(tag));
     }
   }

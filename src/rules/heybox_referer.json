@@ -1,0 +1,21 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        {
+          "header": "Referer",
+          "operation": "set",
+          "value": "https://www.xiaoheihe.cn/"
+        }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||api.xiaoheihe.cn/game/",
+      "excludedInitiatorDomains": ["xiaoheihe.cn", "www.xiaoheihe.cn"],
+      "resourceTypes": ["xmlhttprequest", "other"]
+    }
+  }
+]
