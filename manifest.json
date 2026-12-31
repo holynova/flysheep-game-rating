@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
   "name": "FlySheep 游戏评分标签",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "为 flysheep6.com 的游戏列表与详情页添加 Steam / 小黑盒评分标签，按暗黑装备色阶分级着色。",
   "icons": {
     "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
@@ -13,11 +14,12 @@
     "default_title": "FlySheep 游戏评分标签",
     "default_icon": {
       "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
   },
-  "permissions": ["storage", "declarativeNetRequestWithHostAccess"],
+  "permissions": ["storage", "alarms", "offscreen", "declarativeNetRequestWithHostAccess"],
   "host_permissions": [
     "*://api.steampowered.com/*",
     "*://store.steampowered.com/*",
@@ -38,6 +40,11 @@
     "type": "module"
   },
   "content_scripts": [
+    {
+      "matches": ["https://www.xiaoheihe.cn/app/topic/game/pc/*"],
+      "all_frames": true,
+      "js": ["src/game-page.js"]
+    },
     {
       "matches": [
         "*://www.flysheep6.com/*",

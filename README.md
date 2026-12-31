@@ -27,10 +27,10 @@ FlySheep 游戏评分标签是一款 Chrome / Edge 扩展（Manifest V3，纯原
 </p>
 
 <p align="center">
-  <img src="./assets/readme/screenshot-popup.png" width="300" alt="查分弹窗：输入 Hades，显示金色 Steam 96% 与紫色小黑盒 9.3，本地缓存 25 款游戏">
+  <img src="./assets/readme/screenshot-popup.png" width="300" alt="查分弹窗：输入 Hades，显示金色 Steam 97% 与紫色小黑盒 9.3">
 </p>
 
-> 截图来自仓库 `docs/` 的 CDP 端到端测试，已裁剪；弹窗截图为 v0.2.0 界面，当前版本 v0.2.1。
+> 弹窗截图为 v0.3.0 界面。
 
 ## 暗黑装备色阶
 
@@ -52,7 +52,8 @@ FlySheep 游戏评分标签是一款 Chrome / Edge 扩展（Manifest V3，纯原
 - **智能标题清洗与双语跨平台匹配**：自动剥离开头的 `【…】` / `[…]` 标签、Emoji 皇冠与版本号、全 DLC、汉化组、破解发布组（`RUNE`、`TENOKE`、`FLT`、`CODEX` 等）后缀；中文游戏主名优先，括号内英文候选兜底；Steam 商店搜索与小黑盒 `steam_appid` 交叉索引，匹配分数低于 55 的结果直接丢弃，避免张冠李戴。
 - **轻量极速，低频控风险**：Service Worker 后台并发队列控制（最多 3 并发），避免快速滑屏触发 API 429 频控；本地 `chrome.storage.local` 缓存（14 天 TTL，最多 800 条），页面刷新瞬间出结果。
 - **独立查分弹窗**：点击浏览器工具栏图标打开暗色查分台，输入任何游戏名秒级出分；实时查看本地已缓存游戏数量，一键清空缓存。
-- **隐私与纯净**：纯本地运行，不上传任何用户网页或浏览历史数据；仅需 `storage` 权限及 Steam / 小黑盒官方查询接口权限。
+- **小黑盒登录**。在弹窗点「官网登录」，在小黑盒官网完成登录后关闭该窗口，扩展会重试缺失的评分。浏览器管理登录 Cookie，扩展不复制密码或 Cookie。清空评分缓存不影响登录。
+- **过期自动刷新**。打开弹窗时通过 `alarms` 分批刷新过期记录，每批最多 3 款。正常结果缓存 14 天，未匹配缓存 1 天，部分失败缓存 10 分钟。搜索无评分且有 Steam App ID 时，通过 `offscreen` 加载小黑盒官方游戏页读取展示的评分。
 
 ## 安装
 
@@ -79,7 +80,7 @@ cd flysheep-game-rating
 - 自动化测试：基于 Chrome DevTools Protocol 的端到端测试（`python scripts/cdp_test.py`，实测列表页、详情页与 Popup 弹窗并截图到 `docs/`；`--keep` 保留浏览器窗口供人工审阅）。
 
 ```
-manifest.json MV3 清单配置（v0.2.1）
+manifest.json MV3 清单配置（v0.3.0）
 icons/ 16 / 48 / 128 px 装备风图标
 src/
 ├── background.js Service Worker：请求队列（并发 3）、本地缓存（14 天 TTL）

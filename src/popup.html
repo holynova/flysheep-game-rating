@@ -14,7 +14,7 @@
         <img class="fgr-logo" src="../icons/icon48.png" alt="logo" width="24" height="24">
         <h1 class="fgr-title">FlySheep 评分标签</h1>
       </div>
-      <span class="fgr-badge">v0.2.3</span>
+      <span class="fgr-badge">v0.3.0</span>
     </header>
 
     <!-- Status Bar -->
@@ -42,10 +42,18 @@
       </div>
     </section>
 
+    <section class="fgr-card fgr-card-row">
+      <div class="fgr-cache-info">
+        <span class="fgr-cache-count">小黑盒账号</span>
+        <span class="fgr-label" id="session-note">自动沿用浏览器登录状态</span>
+      </div>
+      <button id="login-btn" class="fgr-btn fgr-btn-primary">官网登录</button>
+    </section>
+
     <!-- Cache Management -->
     <section class="fgr-card fgr-card-row">
       <div class="fgr-cache-info">
-        <span class="fgr-label">本地缓存</span>
+        <span class="fgr-label">本地缓存 · 过期自动刷新</span>
         <span class="fgr-cache-count" id="cache-count">读取中…</span>
       </div>
       <button id="clear-cache-btn" class="fgr-btn fgr-btn-secondary" type="button">清空缓存</button>

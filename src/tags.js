@@ -169,6 +169,7 @@
       }
     }
 
+    if (data?.stale) tags.push({ cls: "fgr-grade-none", text: "含上次评分", tip: "部分刷新失败，稍后自动重试" });
     return tags;
   }
 

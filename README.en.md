@@ -27,10 +27,10 @@ FlySheep Game Rating is a Chrome / Edge extension (Manifest V3, vanilla JS, zero
 </p>
 
 <p align="center">
-  <img src="./assets/readme/screenshot-popup.png" width="300" alt="Lookup popup: type Hades, get a gold Steam 96% and a purple Xiaoheihe 9.3, with 25 games cached locally">
+  <img src="./assets/readme/screenshot-popup.png" width="300" alt="Lookup popup: type Hades, get a gold Steam 97% and a purple Xiaoheihe 9.3">
 </p>
 
-> Screenshots come from the CDP end-to-end tests in the repo's `docs/` directory, cropped; the popup screenshot shows the v0.2.0 UI, while the current version is v0.2.1.
+> Popup screenshot from v0.3.0.
 
 ## Loot Tiers
 
@@ -52,7 +52,8 @@ Tags are colored automatically from the Steam approval rating and review count (
 - **Smart title cleaning & bilingual cross-platform matching**: strips leading `【…】` / `[…]` tags, emoji crowns, version numbers, "all DLC", localization-group and release-group suffixes (`RUNE`, `TENOKE`, `FLT`, `CODEX`…); the Chinese title takes priority, with the English title in parentheses as fallback; Steam store search cross-indexed with Xiaoheihe `steam_appid`, with matches below score 55 discarded to avoid mismatches.
 - **Lightweight, fast, and polite**: a service-worker queue (max 3 concurrent) avoids API 429 rate limits when scrolling fast; local `chrome.storage.local` cache (14-day TTL, max 800 entries) makes refreshes instant.
 - **Standalone lookup popup**: click the toolbar icon for a dark lookup panel — type any game name for an instant score, see how many games are cached locally, and clear the cache in one click.
-- **Private & clean**: runs fully locally, uploads no web pages or browsing history; only needs the `storage` permission plus access to the official Steam / Xiaoheihe query endpoints.
+- **Xiaoheihe login**. Click 官网登录 in the popup, sign in on the official site, then close that window to retry missing ratings. The browser manages session cookies. The extension does not copy passwords or cookies. Clearing ratings keeps you signed in.
+- **Automatic refresh**. Opening the popup starts batches of three expired entries via `alarms`. Successful results last 14 days, misses one day and partial failures ten minutes. If search yields no score and a Steam App ID is available, an `offscreen` document loads the official game page to read the displayed rating.
 
 ## Install
 
@@ -79,7 +80,7 @@ Load that directory in `chrome://extensions` the same way. No npm dependencies, 
 - Automated tests: end-to-end tests over the Chrome DevTools Protocol (`python scripts/cdp_test.py`, which exercises the list page, detail page, and popup and saves screenshots to `docs/`; `--keep` leaves the browser window open for manual review).
 
 ```
-manifest.json MV3 manifest (v0.2.1)
+manifest.json MV3 manifest (v0.3.0)
 icons/ 16 / 48 / 128 px loot-style icons
 src/
 ├── background.js Service Worker: request queue (3 concurrent), local cache (14-day TTL)
